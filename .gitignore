@@ -1,0 +1,26 @@
+data/
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+.DS_Store
+go/bin/
+token.txt
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Build / test output
+/bin/
+*.log
+*.test
+
+# Editors
+.idea/
+.vscode/

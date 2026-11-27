@@ -1,0 +1,4 @@
+[
+  {"name":"p01","prompt_text":"Special prompt 1: ...","sort_order":1,"active":true},
+  {"name":"p02","prompt_text":"Special prompt 2: ...","sort_order":2,"active":true}
+]

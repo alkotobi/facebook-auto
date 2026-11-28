@@ -8,9 +8,13 @@ async function api(path, opts={}) {
 function esc(s){return (s||'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
 function formatMeta(raw){ try{ const o=JSON.parse(raw); return Object.entries(o).filter(([,v])=>v!==''&&v!=null&&!(Array.isArray(v)&&!v.length)).map(([k,v])=>`${k}: ${Array.isArray(v)?v.join(', '):v}`).join('\n'); }catch(_){ return raw; } }
 function openExternal(url){
-  if(window.facebookAuto && window.facebookAuto.openExternal){ window.facebookAuto.openExternal(url); return false; }
-  if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openExternal){ window.webkit.messageHandlers.openExternal.postMessage(url); return false; }
-  window.open(url, '_blank'); return false;
+  try{
+    if(window.facebookAuto && window.facebookAuto.openExternal){ window.facebookAuto.openExternal(url); return false; }
+    if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openExternal){ window.webkit.messageHandlers.openExternal.postMessage(url); return false; }
+    if(window.nvSend){ window.nvSend('openExternal', JSON.stringify(url)); return false; }
+  }catch(_){ }
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return false;
 }
 let draftView='unposted';
 function setDraftView(view){
@@ -51,7 +55,7 @@ async function loadDrafts(){
         <button id="del-${d.id}" onclick="deleteDraft(${d.id})" class="danger">Delete</button>
       `;
     div.innerHTML=`<h3>#${d.id} <span class="badge ${esc(d.status)}">${esc(d.status)}</span> ${esc(d.prompt_name||'')}</h3>
-      <small>${esc(d.created_at||'')} ${d.fb_permalink?`<a href="${esc(d.fb_permalink)}" onclick="return openExternal(this.href)">facebook</a>`:''}</small>
+      <small>${esc(d.created_at||'')} ${d.fb_permalink?`<a href="${esc(d.fb_permalink)}" data-external="1" onclick="return openExternal(this.href)">facebook</a>`:''}</small>
       <textarea rows="6" id="text-${d.id}" ${posted?'readonly':''}>${esc(d.text||'')}</textarea>
       <div class="row"><label>Image <input id="img-${d.id}" value="${esc(d.image_path||'')}" style="width:420px" ${posted?'readonly':''}></label><label>Special time <input id="sch-${d.id}" value="${esc(d.scheduled_at||'')}" placeholder="2026-11-29T13:00:00Z" style="width:220px" ${posted?'readonly':''}></label></div>
       <div class="actions">${actions}</div>
@@ -224,5 +228,11 @@ document.getElementById('generateDraft').onclick=async(e)=>{
 document.getElementById('saveMainPrompt').onclick=async()=>{await api('/api/prompts/main',{method:'PUT',body:JSON.stringify({main_prompt:document.getElementById('mainPrompt').value})}); alert('saved');};
 document.getElementById('saveSchedule').onclick=async()=>{const tz=document.getElementById('tz').value; const times=document.getElementById('times').value.split(',').map(s=>s.trim()).filter(Boolean); const r=await api('/api/schedule',{method:'POST',body:JSON.stringify({tz,times,post:true})}); document.getElementById('scheduleOut').textContent=JSON.stringify(r,null,2);};
 document.getElementById('refreshStats').onclick=loadStats;
+document.addEventListener('click',(e)=>{
+  const a=e.target.closest('a[data-external="1"]');
+  if(!a) return;
+  e.preventDefault();
+  openExternal(a.href);
+});
 setDraftView('unposted');
 loadStatus(); loadDrafts();

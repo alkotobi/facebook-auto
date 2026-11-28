@@ -55,23 +55,25 @@ func run() error {
 		return err
 	}
 	var loadOnce sync.Once
-	win.OnMessage(func(_ *nativeview.Window, event, payload string) {
-		if event != "openExternal" {
-			return
-		}
+	var openExternal = func(raw string) {
 		var url string
-		if err := json.Unmarshal([]byte(payload), &url); err != nil {
-			return
+		if err := json.Unmarshal([]byte(raw), &url); err != nil {
+			url = raw
 		}
 		if url == "" {
 			return
 		}
 		_ = exec.Command("open", url).Start()
+	}
+	win.OnMessage(func(_ *nativeview.Window, event, payload string) {
+		if event == "openExternal" {
+			openExternal(payload)
+		}
 	})
 	win.OnReady(func(w *nativeview.Window) {
 		loadOnce.Do(func() {
 			w.LoadURL(srv.Addr)
-			w.EvalJS(`window.facebookAuto={openExternal:(u)=>window.nvSend('openExternal',JSON.stringify(u))};`)
+			w.EvalJS(`window.facebookAuto=window.facebookAuto||{};window.facebookAuto.openExternal=(u)=>{try{if(window.nvSend){window.nvSend('openExternal',JSON.stringify(String(u)));return;} }catch(e){} };`)
 		})
 	})
 	win.OnClose(func(_ *nativeview.Window) { app.Quit() })

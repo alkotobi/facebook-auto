@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,7 @@ func New(cfg config.Config, store *db.Store) *Server {
 	mux.HandleFunc("/api/schedule", s.handleSchedule)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/alerts", s.handleAlerts)
+	mux.HandleFunc("/api/open-external", s.handleOpenExternal)
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
 	s.HTTP = &http.Server{Handler: withCORS(mux)}
@@ -540,4 +542,28 @@ func (s *Server) handleVariationAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.WriteHeader(404)
 	}
+}
+
+func (s *Server) handleOpenExternal(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, 400, err)
+		return
+	}
+	u := strings.TrimSpace(body.URL)
+	if !(strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")) {
+		writeErr(w, 400, fmt.Errorf("invalid url"))
+		return
+	}
+	if err := exec.Command("open", u).Start(); err != nil {
+		writeErr(w, 500, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }

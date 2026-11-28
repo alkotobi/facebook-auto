@@ -13,7 +13,7 @@ function openExternal(url){
     if(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.openExternal){ window.webkit.messageHandlers.openExternal.postMessage(url); return false; }
     if(window.nvSend){ window.nvSend('openExternal', JSON.stringify(url)); return false; }
   }catch(_){ }
-  window.open(url, '_blank', 'noopener,noreferrer');
+  fetch('/api/open-external',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})}).catch(()=>{ try{ window.open(url,'_blank','noopener,noreferrer'); }catch(_){} });
   return false;
 }
 let draftView='unposted';
@@ -232,7 +232,7 @@ document.addEventListener('click',(e)=>{
   const a=e.target.closest('a[data-external="1"]');
   if(!a) return;
   e.preventDefault();
-  openExternal(a.href);
+  void openExternal(a.href);
 });
 setDraftView('unposted');
 loadStatus(); loadDrafts();

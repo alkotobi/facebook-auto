@@ -140,12 +140,68 @@ func (s *Store) migrate(ctx context.Context) error {
 			created_at TEXT NOT NULL,
 			FOREIGN KEY(fb_post_id) REFERENCES page_posts(fb_post_id) ON DELETE CASCADE
 		)`,
+		`CREATE TABLE IF NOT EXISTS post_drafts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			status TEXT NOT NULL,
+			prompt_id INTEGER,
+			prompt_key TEXT NOT NULL DEFAULT '',
+			prompt_name TEXT NOT NULL DEFAULT '',
+			composed_prompt TEXT NOT NULL DEFAULT '',
+			text TEXT NOT NULL DEFAULT '',
+			image_path TEXT NOT NULL DEFAULT '',
+			image_source TEXT NOT NULL DEFAULT 'none',
+			scheduled_at TEXT,
+			special_schedule INTEGER NOT NULL DEFAULT 0,
+			sort_index INTEGER NOT NULL DEFAULT 0,
+			approved_at TEXT,
+			posted_at TEXT,
+			fb_post_id TEXT NOT NULL DEFAULT '',
+			fb_permalink TEXT NOT NULL DEFAULT '',
+			error TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS schedule_slots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL DEFAULT 'global',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			tz TEXT NOT NULL DEFAULT '',
+			local_time TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS post_metrics_snapshots (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			fb_post_id TEXT NOT NULL,
+			draft_id INTEGER,
+			captured_at TEXT NOT NULL,
+			hours_after INTEGER NOT NULL,
+			source TEXT NOT NULL DEFAULT '',
+			metrics_json TEXT,
+			raw_json TEXT,
+			created_at TEXT NOT NULL,
+			UNIQUE(fb_post_id, hours_after)
+		)`,
+		`CREATE TABLE IF NOT EXISTS alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			draft_id INTEGER,
+			message TEXT NOT NULL,
+			created_at TEXT NOT NULL,
+			seen_at TEXT
+		)`,
 		`CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status)`,
 		`CREATE INDEX IF NOT EXISTS idx_runs_date ON runs(run_date)`,
 		`CREATE INDEX IF NOT EXISTS idx_special_prompts_active ON special_prompts(active, sort_order, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_page_posts_created ON page_posts(created_time)`,
 		`CREATE INDEX IF NOT EXISTS idx_post_insights_kind ON post_insights(kind, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_post_insights_post ON post_insights(fb_post_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_post_drafts_status ON post_drafts(status, sort_index, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_post_drafts_posted ON post_drafts(status, posted_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_schedule_slots_kind ON schedule_slots(kind, enabled, local_time)`,
+		`CREATE INDEX IF NOT EXISTS idx_post_metrics_post ON post_metrics_snapshots(fb_post_id, hours_after)`,
+		`CREATE INDEX IF NOT EXISTS idx_alerts_seen ON alerts(seen_at, id)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.DB.ExecContext(ctx, stmt); err != nil {
@@ -175,6 +231,12 @@ func (s *Store) migrate(ctx context.Context) error {
 		`ALTER TABLE post_insights ADD COLUMN effective_date TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE post_insights ADD COLUMN needs_review INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE post_insights ADD COLUMN review_note TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE post_drafts ADD COLUMN generation_meta_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE special_prompts ADD COLUMN angles_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE special_prompts ADD COLUMN angles_b_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE special_prompts ADD COLUMN angles_b_label TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE special_prompts ADD COLUMN hooks_json TEXT NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE special_prompts ADD COLUMN image_scenes_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		_, _ = s.DB.ExecContext(ctx, stmt)
 	}

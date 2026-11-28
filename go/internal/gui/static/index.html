@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Facebook Auto</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div>
+        <p class="eyebrow">Group Merhab</p>
+        <h1>Facebook Auto</h1>
+      </div>
+      <div id="status" class="status-pill">Loading…</div>
+    </header>
+    <nav>
+      <button data-tab="drafts" class="active">Drafts</button>
+      <button data-tab="prompts">Prompts</button>
+      <button data-tab="schedule">Schedule</button>
+      <button data-tab="stats">Stats</button>
+    </nav>
+  <main>
+    <section id="tab-drafts" class="tab active">
+      <div class="panel">
+        <div class="toolbar">
+          <button id="generateDraft" class="primary">Generate draft</button>
+          <div class="view-toggle">
+            <button id="viewUnposted" class="toggle active">Unposted</button>
+            <button id="viewPosted" class="toggle">Posted</button>
+          </div>
+          <select id="draftFilter"><option value="unposted">All unposted</option><option value="draft_pending_approval">Pending</option><option value="approved">Approved</option><option value="failed">Failed</option><option value="skipped_no_approval">Skipped</option><option value="archived">Archived</option></select>
+          <button id="refreshDrafts">Refresh</button>
+        </div>
+      </div>
+      <div id="drafts" class="cards"></div>
+    </section>
+    <section id="tab-prompts" class="tab">
+      <div class="panel">
+        <h2>Main prompt</h2>
+        <textarea id="mainPrompt" rows="8"></textarea>
+        <div class="actions"><button id="saveMainPrompt" class="primary">Save main prompt</button></div>
+      </div>
+      <h2 class="section-title">Special prompts</h2>
+      <div id="prompts" class="cards"></div>
+    </section>
+    <section id="tab-schedule" class="tab">
+      <div class="panel">
+        <div class="toolbar">
+          <label>TZ <input id="tz" value="Africa/Algiers"></label>
+          <label>Times <input id="times" value="09:00,18:00"></label>
+          <button id="saveSchedule" class="primary">Save schedule</button>
+        </div>
+        <pre id="scheduleOut"></pre>
+      </div>
+    </section>
+    <section id="tab-stats" class="tab">
+      <div class="panel">
+        <div class="toolbar"><button id="refreshStats" class="primary">Refresh stats</button></div>
+        <pre id="statsOut"></pre>
+      </div>
+    </section>
+  </main>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

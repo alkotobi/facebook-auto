@@ -34,6 +34,16 @@ func main() {
 		err = cmdSecret(args)
 	case "prompt":
 		err = cmdPrompt(args)
+	case "draft":
+		err = cmdDraft(args)
+	case "publish":
+		err = cmdPublish(args)
+	case "tick":
+		err = cmdTick(args)
+	case "stats":
+		err = cmdStats(args)
+	case "gui":
+		err = cmdGUI(args)
 	case "run":
 		err = cmdRun(args)
 	case "status":
@@ -77,6 +87,19 @@ Commands:
   prompt special import --file prompts.json
   prompt special list [--all]
   prompt special enable|disable <id>
+  draft generate [--count 1]
+  draft list [--status draft_pending_approval|approved|posted|failed] [--limit 100]
+  draft show --id <id>
+  draft approve --id <id>
+  draft archive --id <id>
+  draft update-text --id <id> --text "..." | --file text.txt
+  draft set-image --id <id> --path image.png
+  draft set-schedule --id <id> --at RFC3339 [--special]
+  publish due [--now RFC3339]
+  tick
+  stats collect [--hours 24]
+  stats list [--limit 100]
+  gui [--no-open]
   run --count 2 [--dry-run|--post] [--date YYYY-MM-DD] [--slot N] [--delay 60s] [--list-next]
   repost --run-id <id> --post
   collect [--page <id|username|url>] [--limit 25] [--days 30] [--since RFC3339] [--until RFC3339] [--source published_posts|feed|posts|dom] [--extract] [--dry-run]
@@ -619,8 +642,7 @@ func cmdSchedule(args []string) error {
 		fs := flag.NewFlagSet("schedule install", flag.ContinueOnError)
 		timesStr := fs.String("times", "09:00,18:00", "comma-separated HH:MM times")
 		tz := fs.String("tz", "Africa/Algiers", "timezone for --times (converted to machine local for launchd)")
-		count := fs.Int("count", 1, "posts per scheduled invocation")
-		post := fs.Bool("post", false, "include --post in scheduled command")
+		post := fs.Bool("post", true, "post due approved drafts")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -633,22 +655,22 @@ func cmdSchedule(args []string) error {
 			return err
 		}
 		exe, _ = filepath.Abs(exe)
-		path, err := app.InstallSchedule(app.ScheduleConfig{
-			BinaryPath: exe,
-			WorkingDir: filepath.Join(cfg.Root, "go"),
-			LogOut:     filepath.Join(cfg.LogsDir, "launchd.out.log"),
-			LogErr:     filepath.Join(cfg.LogsDir, "launchd.err.log"),
-			Times:      times,
-			Count:      *count,
-			Post:       *post,
-		})
+		_, store, err := loadStore()
 		if err != nil {
 			return err
 		}
-		fmt.Println("installed", path)
-		fmt.Println("times_tz", *tz, "times", *timesStr)
-		fmt.Println("machine_local_times", app.FormatTimes(times))
-		return nil
+		defer store.Close()
+		if err := store.ReplaceGlobalSchedule(context.Background(), *tz, splitTimes(*timesStr)); err != nil {
+			return err
+		}
+		paths, err := app.InstallDefaultSchedules(exe, cfg.Root, cfg.LogsDir, times, *tz, *post)
+		if err != nil {
+			return err
+		}
+		if _, err := app.InstallStatsSchedule(exe, cfg.Root, cfg.LogsDir); err != nil {
+			fmt.Fprintln(os.Stderr, "stats schedule:", err)
+		}
+		return app.PrintJSON(map[string]any{"installed": paths, "times_tz": *tz, "times": *timesStr, "machine_local_times": app.FormatTimes(times)})
 	case "uninstall":
 		if err := app.UninstallSchedule(); err != nil {
 			return err

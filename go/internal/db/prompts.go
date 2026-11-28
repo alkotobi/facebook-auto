@@ -10,16 +10,21 @@ import (
 )
 
 type SpecialPrompt struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	PromptKey  string `json:"prompt_key,omitempty"`
-	TitleAr    string `json:"title_ar,omitempty"`
-	PromptText string `json:"prompt_text"`
-	Frequency  string `json:"frequency,omitempty"`
-	Active     bool   `json:"active"`
-	SortOrder  int    `json:"sort_order"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	PromptKey       string `json:"prompt_key,omitempty"`
+	TitleAr         string `json:"title_ar,omitempty"`
+	PromptText      string `json:"prompt_text"`
+	Frequency       string `json:"frequency,omitempty"`
+	AnglesJSON      string `json:"angles_json,omitempty"`
+	AnglesBJSON     string `json:"angles_b_json,omitempty"`
+	AnglesBLabel    string `json:"angles_b_label,omitempty"`
+	HooksJSON       string `json:"hooks_json,omitempty"`
+	ImageScenesJSON string `json:"image_scenes_json,omitempty"`
+	Active          bool   `json:"active"`
+	SortOrder       int    `json:"sort_order"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
 }
 
 type PromptCycle struct {
@@ -67,29 +72,40 @@ func (s *Store) ImportSpecialPrompts(ctx context.Context, path string) (int, err
 		return 0, err
 	}
 	// Accept either: array of prompts, or full file {base_prompt, content_types:[...]}.
+	type importItem struct {
+		Name         string   `json:"name"`
+		PromptKey    string   `json:"prompt_key"`
+		TitleAr      string   `json:"title_ar"`
+		PromptText   string   `json:"prompt_text"`
+		Prompt       string   `json:"prompt"`
+		Frequency    string   `json:"frequency"`
+		Angles       []string `json:"angles"`
+		AnglesB      []string `json:"angles_b"`
+		AnglesBLabel string   `json:"angles_b_label"`
+		Hooks        []string `json:"hooks"`
+		ImageScenes  []string `json:"image_scenes"`
+		Active       *bool    `json:"active"`
+		SortOrder    *int     `json:"sort_order"`
+	}
 	var envelope struct {
 		BasePrompt   string `json:"base_prompt"`
 		ContentTypes []struct {
-			ID        int    `json:"id"`
-			Key       string `json:"key"`
-			TitleAr   string `json:"title_ar"`
-			TitleEn   string `json:"title_en"`
-			Prompt    string `json:"prompt"`
-			Frequency string `json:"frequency"`
-			Active    *bool  `json:"active"`
-			SortOrder *int   `json:"sort_order"`
+			ID           int      `json:"id"`
+			Key          string   `json:"key"`
+			TitleAr      string   `json:"title_ar"`
+			TitleEn      string   `json:"title_en"`
+			Prompt       string   `json:"prompt"`
+			Frequency    string   `json:"frequency"`
+			Angles       []string `json:"angles"`
+			AnglesB      []string `json:"angles_b"`
+			AnglesBLabel string   `json:"angles_b_label"`
+			Hooks        []string `json:"hooks"`
+			ImageScenes  []string `json:"image_scenes"`
+			Active       *bool    `json:"active"`
+			SortOrder    *int     `json:"sort_order"`
 		} `json:"content_types"`
 	}
-	var items []struct {
-		Name       string `json:"name"`
-		PromptKey  string `json:"prompt_key"`
-		TitleAr    string `json:"title_ar"`
-		PromptText string `json:"prompt_text"`
-		Prompt     string `json:"prompt"`
-		Frequency  string `json:"frequency"`
-		Active     *bool  `json:"active"`
-		SortOrder  *int   `json:"sort_order"`
-	}
+	var items []importItem
 	if err := json.Unmarshal(raw, &envelope); err == nil && (strings.TrimSpace(envelope.BasePrompt) != "" || len(envelope.ContentTypes) > 0) {
 		if strings.TrimSpace(envelope.BasePrompt) != "" {
 			if err := s.SetMainPrompt(ctx, envelope.BasePrompt); err != nil {
@@ -97,23 +113,15 @@ func (s *Store) ImportSpecialPrompts(ctx context.Context, path string) (int, err
 			}
 		}
 		for _, c := range envelope.ContentTypes {
-			items = append(items, struct {
-				Name       string `json:"name"`
-				PromptKey  string `json:"prompt_key"`
-				TitleAr    string `json:"title_ar"`
-				PromptText string `json:"prompt_text"`
-				Prompt     string `json:"prompt"`
-				Frequency  string `json:"frequency"`
-				Active     *bool  `json:"active"`
-				SortOrder  *int   `json:"sort_order"`
-			}{Name: c.TitleEn, PromptKey: c.Key, TitleAr: c.TitleAr, PromptText: c.Prompt, Frequency: c.Frequency, Active: c.Active, SortOrder: c.SortOrder})
-			if c.ID > 0 && items[len(items)-1].SortOrder == nil {
+			it := importItem{Name: c.TitleEn, PromptKey: c.Key, TitleAr: c.TitleAr, PromptText: c.Prompt, Frequency: c.Frequency, Angles: c.Angles, AnglesB: c.AnglesB, AnglesBLabel: c.AnglesBLabel, Hooks: c.Hooks, ImageScenes: c.ImageScenes, Active: c.Active, SortOrder: c.SortOrder}
+			if c.ID > 0 && it.SortOrder == nil {
 				v := c.ID
-				items[len(items)-1].SortOrder = &v
+				it.SortOrder = &v
 			}
-			if items[len(items)-1].Name == "" {
-				items[len(items)-1].Name = c.Key
+			if it.Name == "" {
+				it.Name = c.Key
 			}
+			items = append(items, it)
 		}
 	} else if err := json.Unmarshal(raw, &items); err != nil {
 		return 0, fmt.Errorf("parse prompts json: %w", err)
@@ -200,14 +208,30 @@ func (s *Store) ImportSpecialPrompts(ctx context.Context, path string) (int, err
 			id = bySort[sortOrder]
 		}
 		now := nowISO()
+		anglesJSON, _ := json.Marshal(item.Angles)
+		anglesBJSON, _ := json.Marshal(item.AnglesB)
+		hooksJSON, _ := json.Marshal(item.Hooks)
+		scenesJSON, _ := json.Marshal(item.ImageScenes)
+		if len(item.Angles) == 0 {
+			anglesJSON = []byte("[]")
+		}
+		if len(item.AnglesB) == 0 {
+			anglesBJSON = []byte("[]")
+		}
+		if len(item.Hooks) == 0 {
+			hooksJSON = []byte("[]")
+		}
+		if len(item.ImageScenes) == 0 {
+			scenesJSON = []byte("[]")
+		}
 		if id != 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE special_prompts SET name=?, prompt_key=?, title_ar=?, prompt_text=?, frequency=?, active=?, sort_order=?, updated_at=? WHERE id=?`,
-				name, key, strings.TrimSpace(item.TitleAr), text, strings.TrimSpace(item.Frequency), active, sortOrder, now, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE special_prompts SET name=?, prompt_key=?, title_ar=?, prompt_text=?, frequency=?, angles_json=?, angles_b_json=?, angles_b_label=?, hooks_json=?, image_scenes_json=?, active=?, sort_order=?, updated_at=? WHERE id=?`,
+				name, key, strings.TrimSpace(item.TitleAr), text, strings.TrimSpace(item.Frequency), string(anglesJSON), string(anglesBJSON), strings.TrimSpace(item.AnglesBLabel), string(hooksJSON), string(scenesJSON), active, sortOrder, now, id); err != nil {
 				return 0, err
 			}
 		} else {
-			res, err := tx.ExecContext(ctx, `INSERT INTO special_prompts(name,prompt_key,title_ar,prompt_text,frequency,active,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-				name, key, strings.TrimSpace(item.TitleAr), text, strings.TrimSpace(item.Frequency), active, sortOrder, now, now)
+			res, err := tx.ExecContext(ctx, `INSERT INTO special_prompts(name,prompt_key,title_ar,prompt_text,frequency,angles_json,angles_b_json,angles_b_label,hooks_json,image_scenes_json,active,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				name, key, strings.TrimSpace(item.TitleAr), text, strings.TrimSpace(item.Frequency), string(anglesJSON), string(anglesBJSON), strings.TrimSpace(item.AnglesBLabel), string(hooksJSON), string(scenesJSON), active, sortOrder, now, now)
 			if err != nil {
 				return 0, err
 			}
@@ -248,8 +272,20 @@ func (s *Store) ImportSpecialPrompts(ctx context.Context, path string) (int, err
 	return count, nil
 }
 
+const specialPromptSelect = `SELECT id,name,COALESCE(prompt_key,''),COALESCE(title_ar,''),prompt_text,COALESCE(frequency,''),COALESCE(angles_json,'[]'),COALESCE(angles_b_json,'[]'),COALESCE(angles_b_label,''),COALESCE(hooks_json,'[]'),COALESCE(image_scenes_json,'[]'),active,sort_order,created_at,updated_at FROM special_prompts`
+
+func scanSpecialPrompt(scan func(dest ...any) error) (SpecialPrompt, error) {
+	var p SpecialPrompt
+	var active int
+	if err := scan(&p.ID, &p.Name, &p.PromptKey, &p.TitleAr, &p.PromptText, &p.Frequency, &p.AnglesJSON, &p.AnglesBJSON, &p.AnglesBLabel, &p.HooksJSON, &p.ImageScenesJSON, &active, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return p, err
+	}
+	p.Active = active == 1
+	return p, nil
+}
+
 func (s *Store) ListSpecialPrompts(ctx context.Context, onlyActive bool) ([]SpecialPrompt, error) {
-	q := `SELECT id,name,COALESCE(prompt_key,''),COALESCE(title_ar,''),prompt_text,COALESCE(frequency,''),active,sort_order,created_at,updated_at FROM special_prompts`
+	q := specialPromptSelect
 	if onlyActive {
 		q += ` WHERE active=1`
 	}
@@ -261,12 +297,10 @@ func (s *Store) ListSpecialPrompts(ctx context.Context, onlyActive bool) ([]Spec
 	defer rows.Close()
 	var out []SpecialPrompt
 	for rows.Next() {
-		var p SpecialPrompt
-		var active int
-		if err := rows.Scan(&p.ID, &p.Name, &p.PromptKey, &p.TitleAr, &p.PromptText, &p.Frequency, &active, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		p, err := scanSpecialPrompt(rows.Scan)
+		if err != nil {
 			return nil, err
 		}
-		p.Active = active == 1
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -341,4 +375,65 @@ func (s *Store) AdvanceCycle(ctx context.Context, consumed, activeCount int) err
 		cycleCount++
 	}
 	return s.SetCycle(ctx, next, cycleCount)
+}
+
+func (s *Store) CreateSpecialPrompt(ctx context.Context, name, key, titleAr, text, frequency string, active bool, sortOrder int) (*SpecialPrompt, error) {
+	return s.CreateSpecialPromptFull(ctx, SpecialPrompt{Name: name, PromptKey: key, TitleAr: titleAr, PromptText: text, Frequency: frequency, Active: active, SortOrder: sortOrder})
+}
+
+func (s *Store) CreateSpecialPromptFull(ctx context.Context, p SpecialPrompt) (*SpecialPrompt, error) {
+	now := nowISO()
+	if p.SortOrder == 0 {
+		var max sql.NullInt64
+		if err := s.DB.QueryRowContext(ctx, `SELECT MAX(sort_order) FROM special_prompts`).Scan(&max); err != nil {
+			return nil, err
+		}
+		p.SortOrder = int(max.Int64) + 1
+	}
+	a := 0
+	if p.Active {
+		a = 1
+	}
+	p.AnglesJSON = normalizeJSONStringArray(p.AnglesJSON)
+	p.AnglesBJSON = normalizeJSONStringArray(p.AnglesBJSON)
+	p.HooksJSON = normalizeJSONStringArray(p.HooksJSON)
+	p.ImageScenesJSON = normalizeJSONStringArray(p.ImageScenesJSON)
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO special_prompts(name,prompt_key,title_ar,prompt_text,frequency,angles_json,angles_b_json,angles_b_label,hooks_json,image_scenes_json,active,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		strings.TrimSpace(p.Name), strings.TrimSpace(p.PromptKey), strings.TrimSpace(p.TitleAr), strings.TrimSpace(p.PromptText), strings.TrimSpace(p.Frequency), p.AnglesJSON, p.AnglesBJSON, strings.TrimSpace(p.AnglesBLabel), p.HooksJSON, p.ImageScenesJSON, a, p.SortOrder, now, now)
+	if err != nil {
+		return nil, err
+	}
+	p.ID, _ = res.LastInsertId()
+	p.CreatedAt, p.UpdatedAt = now, now
+	return &p, nil
+}
+
+func normalizeJSONStringArray(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "[]"
+	}
+	var arr []string
+	if err := json.Unmarshal([]byte(s), &arr); err == nil {
+		b, _ := json.Marshal(arr)
+		return string(b)
+	}
+	return "[]"
+}
+
+func (s *Store) GetSpecialPrompt(ctx context.Context, id int64) (*SpecialPrompt, error) {
+	row := s.DB.QueryRowContext(ctx, specialPromptSelect+` WHERE id=?`, id)
+	p, err := scanSpecialPrompt(row.Scan)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &p, nil
+}
+
+func (s *Store) DeleteSpecialPrompt(ctx context.Context, id int64) error {
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM special_prompts WHERE id=?`, id)
+	return err
 }

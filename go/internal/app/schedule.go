@@ -13,6 +13,7 @@ import (
 )
 
 const LaunchdLabel = "com.merhab.facebook-auto"
+const TickLabel = "com.merhab.facebook-auto.tick"
 
 type ScheduleConfig struct {
 	BinaryPath string
@@ -22,6 +23,9 @@ type ScheduleConfig struct {
 	Times      [][2]int // {hour, minute}
 	Count      int
 	Post       bool
+	Command    []string
+	Label      string
+	Interval   int // seconds, for StartInterval jobs
 }
 
 func PlistPath() string {
@@ -30,11 +34,29 @@ func PlistPath() string {
 }
 
 func RenderPlist(c ScheduleConfig) (string, error) {
-	if c.Count <= 0 {
-		c.Count = 1
+	if c.Label == "" {
+		c.Label = LaunchdLabel
 	}
-	if len(c.Times) == 0 {
-		c.Times = [][2]int{{9, 0}, {18, 0}}
+	if len(c.Command) == 0 {
+		if c.Count <= 0 {
+			c.Count = 1
+		}
+		if len(c.Times) == 0 {
+			c.Times = [][2]int{{9, 0}, {18, 0}}
+		}
+		c.Command = []string{c.BinaryPath, "run", "--count", fmt.Sprintf("%d", c.Count)}
+		if c.Post {
+			c.Command = append(c.Command, "--post")
+		}
+	}
+	type tplData struct {
+		Label    string
+		Command  []string
+		WorkDir  string
+		LogOut   string
+		LogErr   string
+		Times    [][2]int
+		Interval int
 	}
 	tpl := `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -43,21 +65,19 @@ func RenderPlist(c ScheduleConfig) (string, error) {
   <key>Label</key><string>{{.Label}}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>{{.Binary}}</string>
-    <string>run</string>
-    <string>--count</string><string>{{.Count}}</string>
-    {{if .Post}}<string>--post</string>{{end}}
-  </array>
+{{range .Command}}    <string>{{.}}</string>
+{{end}}  </array>
   <key>WorkingDirectory</key><string>{{.WorkDir}}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
-  <key>StartCalendarInterval</key>
+{{if .Interval}}  <key>StartInterval</key><integer>{{.Interval}}</integer>
+{{else}}  <key>StartCalendarInterval</key>
   <array>
 {{range .Times}}    <dict><key>Hour</key><integer>{{index . 0}}</integer><key>Minute</key><integer>{{index . 1}}</integer></dict>
 {{end}}  </array>
-  <key>StandardOutPath</key><string>{{.LogOut}}</string>
+{{end}}  <key>StandardOutPath</key><string>{{.LogOut}}</string>
   <key>StandardErrorPath</key><string>{{.LogErr}}</string>
   <key>RunAtLoad</key><false/>
 </dict>
@@ -68,25 +88,27 @@ func RenderPlist(c ScheduleConfig) (string, error) {
 		return "", err
 	}
 	var b bytes.Buffer
-	err = t.Execute(&b, map[string]any{
-		"Label":   LaunchdLabel,
-		"Binary":  c.BinaryPath,
-		"Count":   fmt.Sprintf("%d", c.Count),
-		"Post":    c.Post,
-		"WorkDir": c.WorkingDir,
-		"LogOut":  c.LogOut,
-		"LogErr":  c.LogErr,
-		"Times":   c.Times,
-	})
+	err = t.Execute(&b, tplData{Label: c.Label, Command: c.Command, WorkDir: c.WorkingDir, LogOut: c.LogOut, LogErr: c.LogErr, Times: c.Times, Interval: c.Interval})
 	return b.String(), err
 }
 
+func LabelPlistPath(label string) string {
+	home, _ := os.UserHomeDir()
+	if label == "" {
+		label = LaunchdLabel
+	}
+	return filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+}
+
 func InstallSchedule(c ScheduleConfig) (string, error) {
+	if c.Label == "" {
+		c.Label = LaunchdLabel
+	}
 	plist, err := RenderPlist(c)
 	if err != nil {
 		return "", err
 	}
-	path := PlistPath()
+	path := LabelPlistPath(c.Label)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return "", err
 	}
@@ -102,7 +124,13 @@ func InstallSchedule(c ScheduleConfig) (string, error) {
 }
 
 func UninstallSchedule() error {
-	path := PlistPath()
+	_ = UninstallLabel(TickLabel)
+	_ = UninstallLabel("com.merhab.facebook-auto.stats")
+	return UninstallLabel(LaunchdLabel)
+}
+
+func UninstallLabel(label string) error {
+	path := LabelPlistPath(label)
 	uid := fmt.Sprintf("gui/%d", os.Getuid())
 	_ = exec.Command("launchctl", "bootout", uid, path).Run()
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

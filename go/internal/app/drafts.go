@@ -1,0 +1,339 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"facebook-auto/internal/chatgpt"
+	"facebook-auto/internal/db"
+)
+
+type DraftGenerateOptions struct {
+	Count int
+}
+
+func (r *Runner) avoidBlock(ctx context.Context) string {
+	recent, err := r.DB.ListRecentDraftsForAvoid(ctx, 20)
+	if err != nil {
+		return ""
+	}
+	return BuildAvoidBlock(recent, 20)
+}
+
+func (r *Runner) GenerateDrafts(ctx context.Context, opts DraftGenerateOptions) ([]db.Draft, error) {
+	if opts.Count <= 0 {
+		opts.Count = 1
+	}
+	lock, err := AcquireLock(r.Cfg.LockPath)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	main, err := r.DB.GetMainPrompt(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(main) == "" {
+		return nil, fmt.Errorf("main prompt not set")
+	}
+	prompts, _, err := r.DB.SelectNextActive(ctx, opts.Count)
+	if err != nil {
+		return nil, err
+	}
+	recent, _ := r.DB.ListRecentDraftsForAvoid(ctx, 20)
+	avoid := BuildAvoidBlock(recent, 20)
+	_ = r.DB.EnsureGlobalVariations(ctx)
+	hooks, _ := r.DB.GetGlobalHooks(ctx)
+	scenes, _ := r.DB.GetGlobalScenes(ctx)
+	out := make([]db.Draft, 0, len(prompts))
+	for _, p := range prompts {
+		composed := strings.TrimSpace(main) + "\n\n" + strings.TrimSpace(p.PromptText)
+		meta := BuildGenerationMeta(p, hooks, scenes, GenerationSelection{}, len(recent))
+		imageDir := filepath.Join(r.Cfg.GeneratedDir, "drafts", fmt.Sprintf("%s-p%d", time.Now().Format("20060102-150405"), p.ID))
+		res, err := r.GPT.Ask(ctx, composeDraftPrompt(main, p.PromptText, avoid, meta), imageDir)
+		if err != nil {
+			return out, fmt.Errorf("generate draft for prompt %d: %w", p.ID, err)
+		}
+		if err := res.Answer.ValidateHasText(); err != nil {
+			return out, fmt.Errorf("generate draft for prompt %d: %w", p.ID, err)
+		}
+		d := db.Draft{Status: db.DraftPending, PromptID: p.ID, PromptKey: p.PromptKey, PromptName: p.Name, ComposedPrompt: composed, Text: strings.TrimSpace(res.Answer.Text), ImageSource: "none", GenerationMetaJSON: meta.JSON()}
+		created, err := r.DB.CreateDraft(ctx, d)
+		if err != nil {
+			return out, err
+		}
+		_ = r.DB.AssignNextGlobalSlot(ctx, created.ID, time.Now().UTC())
+		refreshed, _ := r.DB.GetDraft(ctx, created.ID)
+		if refreshed != nil {
+			created = refreshed
+		}
+		out = append(out, *created)
+		recent = append([]db.Draft{*created}, recent...)
+		if len(recent) > 20 {
+			recent = recent[:20]
+		}
+		avoid = BuildAvoidBlock(recent, 20)
+	}
+	active, err := r.DB.ListSpecialPrompts(ctx, true)
+	if err != nil {
+		return out, err
+	}
+	if len(out) > 0 {
+		if err := r.DB.AdvanceCycle(ctx, len(out), len(active)); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+type PublishDueOptions struct {
+	NowUTC time.Time
+}
+
+type PublishResult struct {
+	Draft       *db.Draft `json:"draft,omitempty"`
+	Posted      bool      `json:"posted"`
+	Skipped     bool      `json:"skipped"`
+	Alert       string    `json:"alert,omitempty"`
+	Replacement *db.Draft `json:"replacement_draft,omitempty"`
+}
+
+func (r *Runner) PublishDue(ctx context.Context, opts PublishDueOptions) (*PublishResult, error) {
+	if opts.NowUTC.IsZero() {
+		opts.NowUTC = time.Now().UTC()
+	}
+	lock, err := AcquireLock(r.Cfg.LockPath)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+
+	draft, err := r.DB.NextDraftForPublish(ctx, opts.NowUTC.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	if draft == nil {
+		msg := fmt.Sprintf("no approved draft due at %s", opts.NowUTC.Format(time.RFC3339))
+		_ = r.DB.CreateAlert(ctx, "schedule_skip", msg, 0)
+		return &PublishResult{Skipped: true, Alert: msg}, nil
+	}
+	slot, slotDue, err := r.DB.CurrentGlobalSlot(ctx, opts.NowUTC)
+	if err != nil {
+		return nil, err
+	}
+	if slot == nil || !slotDue {
+		msg := fmt.Sprintf("outside scheduled time at %s", opts.NowUTC.Format(time.RFC3339))
+		return &PublishResult{Skipped: true, Alert: msg}, nil
+	}
+	if ok, err := r.DB.HasPostedDraftInSlotWindow(ctx, slot, opts.NowUTC); err != nil {
+		return nil, err
+	} else if ok {
+		msg := fmt.Sprintf("slot %s already posted at %s", slot.LocalTime, opts.NowUTC.Format(time.RFC3339))
+		return &PublishResult{Skipped: true, Alert: msg}, nil
+	}
+	return r.publishDraftLocked(ctx, draft)
+}
+
+func (r *Runner) PublishDraftByID(ctx context.Context, id int64) (*PublishResult, error) {
+	lock, err := AcquireLock(r.Cfg.LockPath)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	draft, err := r.DB.GetDraft(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if draft == nil {
+		return nil, fmt.Errorf("draft %d not found", id)
+	}
+	if draft.Status != db.DraftApproved {
+		return nil, fmt.Errorf("draft %d is %s; only approved drafts can be posted", id, draft.Status)
+	}
+	return r.publishDraftLocked(ctx, draft)
+}
+
+func (r *Runner) publishDraftLocked(ctx context.Context, draft *db.Draft) (*PublishResult, error) {
+	if err := r.DB.SetDraftStatus(ctx, draft.ID, db.DraftPosting, ""); err != nil {
+		return nil, err
+	}
+	draft.Status = db.DraftPosting
+
+	imagePath := strings.TrimSpace(draft.ImagePath)
+	if draft.ImageSource != "manual" || imagePath == "" {
+		imageDir := filepath.Join(r.Cfg.GeneratedDir, "publish", fmt.Sprintf("draft-%d-%s", draft.ID, time.Now().Format("20060102-150405")))
+		prompt := "أنشئ صورة واحدة مناسبة تماماً لهذا المنشور الجاهز للنشر على فيسبوك. لا تغيّر النص، فقط أعطني الصورة.\n\nنص المنشور:\n" + draft.Text
+		gres, err := r.GPT.Ask(ctx, prompt, imageDir)
+		if err != nil {
+			_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
+			return nil, err
+		}
+		if err := gres.Answer.ValidateHasTextAndImage(); err != nil {
+			// tolerate text+image validation if image exists; Ask returns images
+		}
+		imagePath = gres.Answer.FirstImagePath()
+		if imagePath == "" {
+			err := fmt.Errorf("chatgpt returned no image for draft %d", draft.ID)
+			_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
+			return nil, err
+		}
+		_ = r.DB.UpdateDraftImage(ctx, draft.ID, imagePath, "chatgpt")
+		draft.ImagePath = imagePath
+		draft.ImageSource = "chatgpt"
+	}
+
+	if logoPath := r.Cfg.LogoPath; logoPath != "" {
+		if st, err := os.Stat(logoPath); err == nil && !st.IsDir() {
+			if branded, err := OverlayLogo(imagePath, logoPath); err == nil {
+				imagePath = branded
+				_ = r.DB.UpdateDraftImage(ctx, draft.ID, imagePath, draft.ImageSource)
+				draft.ImagePath = imagePath
+			}
+		}
+	}
+
+	if err := r.attachFB(); err != nil {
+		_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
+		return nil, err
+	}
+	fbRes, err := r.FB.CreatePhotoPost(ctx, imagePath, draft.Text)
+	if err != nil {
+		_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
+		return nil, err
+	}
+	if err := r.DB.MarkDraftPosted(ctx, draft.ID, fbRes.PostID, fbRes.Permalink); err != nil {
+		return nil, err
+	}
+	draft.Status = db.DraftPosted
+	draft.FBPostID = fbRes.PostID
+	draft.FBPermalink = fbRes.Permalink
+	draft.PostedAt = time.Now().UTC().Format(time.RFC3339Nano)
+
+	runRec, _ := r.DB.CreateRun(ctx, db.TodayLocal(), int(draft.ID%100000), draft.PromptID, draft.ComposedPrompt)
+	if runRec != nil {
+		_ = r.DB.UpdateRunGenerated(ctx, runRec.ID, draft.Text, draft.ImagePath, "")
+		_ = r.DB.UpdateRunPosted(ctx, runRec.ID, fbRes.PostID, fbRes.Permalink)
+	}
+	if err := r.notifyWeChatDraft(ctx, draft); err != nil {
+		_ = r.DB.CreateAlert(ctx, "wechat_notify_failed", err.Error(), draft.ID)
+	}
+
+	repl, err := r.generateReplacementDraft(ctx, draft)
+	res := &PublishResult{Draft: draft, Posted: true, Replacement: repl}
+	if err != nil {
+		_ = r.DB.CreateAlert(ctx, "replacement_failed", err.Error(), draft.ID)
+		res.Alert = "posted but replacement draft failed: " + err.Error()
+	}
+	return res, nil
+}
+
+func (r *Runner) generateReplacementDraft(ctx context.Context, posted *db.Draft) (*db.Draft, error) {
+	main, err := r.DB.GetMainPrompt(ctx)
+	if err != nil || strings.TrimSpace(main) == "" {
+		return nil, fmt.Errorf("main prompt not set")
+	}
+	prompts, _, err := r.DB.SelectNextActive(ctx, 1)
+	if err != nil || len(prompts) == 0 {
+		return nil, fmt.Errorf("no active prompt")
+	}
+	p := prompts[0]
+	composed := strings.TrimSpace(main) + "\n\n" + strings.TrimSpace(p.PromptText)
+	recent, _ := r.DB.ListRecentDraftsForAvoid(ctx, 20)
+	_ = r.DB.EnsureGlobalVariations(ctx)
+	hooks, _ := r.DB.GetGlobalHooks(ctx)
+	scenes, _ := r.DB.GetGlobalScenes(ctx)
+	meta := BuildGenerationMeta(p, hooks, scenes, GenerationSelection{}, len(recent))
+	imageDir := filepath.Join(r.Cfg.GeneratedDir, "drafts", fmt.Sprintf("repl-%d-%s", posted.ID, time.Now().Format("20060102-150405")))
+	gres, err := r.GPT.Ask(ctx, composeDraftPrompt(main, p.PromptText, BuildAvoidBlock(recent, 20), meta), imageDir)
+	if err != nil {
+		return nil, err
+	}
+	text := strings.TrimSpace(gres.Answer.Text)
+	if text == "" {
+		return nil, fmt.Errorf("empty replacement text")
+	}
+	d := db.Draft{Status: db.DraftPending, PromptID: p.ID, PromptKey: p.PromptKey, PromptName: p.Name, ComposedPrompt: composed, Text: text, ImageSource: "none", GenerationMetaJSON: meta.JSON()}
+	created, err := r.DB.CreateDraft(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.DB.AssignNextGlobalSlot(ctx, created.ID, time.Now().UTC())
+	refreshed, _ := r.DB.GetDraft(ctx, created.ID)
+	if refreshed != nil {
+		created = refreshed
+	}
+	active, _ := r.DB.ListSpecialPrompts(ctx, true)
+	_ = r.DB.AdvanceCycle(ctx, 1, len(active))
+	return created, nil
+}
+
+func (r *Runner) notifyWeChatDraft(ctx context.Context, draft *db.Draft) error {
+	if r.WC == nil || !r.Cfg.WeChatEnabled {
+		return nil
+	}
+	msg := strings.TrimSpace(draft.Text)
+	if draft.FBPermalink != "" {
+		if msg != "" {
+			msg += "\n\n"
+		}
+		msg += draft.FBPermalink
+	}
+	return r.WC.SendPost(ctx, r.Cfg.WeChatGroup, msg, draft.ImagePath)
+}
+
+var _ = chatgpt.Client{} // keep import during incremental build
+
+func (r *Runner) GenerateDraftFromPrompt(ctx context.Context, promptID int64) (*db.Draft, error) {
+	return r.GenerateDraftFromPromptWithSelection(ctx, promptID, GenerationSelection{})
+}
+
+func (r *Runner) GenerateDraftFromPromptWithSelection(ctx context.Context, promptID int64, sel GenerationSelection) (*db.Draft, error) {
+	lock, err := AcquireLock(r.Cfg.LockPath)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Release()
+	main, err := r.DB.GetMainPrompt(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(main) == "" {
+		return nil, fmt.Errorf("main prompt not set")
+	}
+	p, err := r.DB.GetSpecialPrompt(ctx, promptID)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil {
+		return nil, fmt.Errorf("prompt %d not found", promptID)
+	}
+	composed := strings.TrimSpace(main) + "\n\n" + strings.TrimSpace(p.PromptText)
+	recent, _ := r.DB.ListRecentDraftsForAvoid(ctx, 20)
+	_ = r.DB.EnsureGlobalVariations(ctx)
+	hooks, _ := r.DB.GetGlobalHooks(ctx)
+	scenes, _ := r.DB.GetGlobalScenes(ctx)
+	meta := BuildGenerationMeta(*p, hooks, scenes, sel, len(recent))
+	imageDir := filepath.Join(r.Cfg.GeneratedDir, "drafts", fmt.Sprintf("prompt-%d-%s", p.ID, time.Now().Format("20060102-150405")))
+	res, err := r.GPT.Ask(ctx, composeDraftPrompt(main, p.PromptText, BuildAvoidBlock(recent, 20), meta), imageDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := res.Answer.ValidateHasText(); err != nil {
+		return nil, err
+	}
+	d := db.Draft{Status: db.DraftPending, PromptID: p.ID, PromptKey: p.PromptKey, PromptName: p.Name, ComposedPrompt: composed, Text: strings.TrimSpace(res.Answer.Text), ImageSource: "none", GenerationMetaJSON: meta.JSON()}
+	created, err := r.DB.CreateDraft(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.DB.AssignNextGlobalSlot(ctx, created.ID, time.Now().UTC())
+	refreshed, _ := r.DB.GetDraft(ctx, created.ID)
+	if refreshed != nil {
+		created = refreshed
+	}
+	return created, nil
+}

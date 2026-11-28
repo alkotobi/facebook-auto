@@ -86,9 +86,16 @@ func (c *Client) Ask(ctx context.Context, prompt, imageDir string, attach ...str
 	return res, nil
 }
 
-func (a *Answer) ValidateHasTextAndImage() error {
+func (a *Answer) ValidateHasText() error {
 	if strings.TrimSpace(a.Text) == "" {
 		return fmt.Errorf("chatgpt returned empty text")
+	}
+	return nil
+}
+
+func (a *Answer) ValidateHasTextAndImage() error {
+	if err := a.ValidateHasText(); err != nil {
+		return err
 	}
 	if len(a.Images) == 0 {
 		return fmt.Errorf("chatgpt returned no images")
@@ -101,7 +108,6 @@ func (a *Answer) ValidateHasTextAndImage() error {
 			return nil
 		}
 	}
-	// maybe path relative
 	for _, img := range a.Images {
 		if img.Path == "" {
 			continue

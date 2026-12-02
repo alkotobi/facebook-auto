@@ -135,7 +135,11 @@ func (r *Runner) PublishDue(ctx context.Context, opts PublishDueOptions) (*Publi
 		msg := fmt.Sprintf("slot %s already posted at %s", slot.LocalTime, opts.NowUTC.Format(time.RFC3339))
 		return &PublishResult{Skipped: true, Alert: msg}, nil
 	}
-	return r.publishDraftLocked(ctx, draft)
+	res, perr := r.publishDraftLocked(ctx, draft)
+	if perr != nil {
+		_ = r.DB.CreateAlert(ctx, "publish_failed", perr.Error(), draft.ID)
+	}
+	return res, perr
 }
 
 func (r *Runner) PublishDraftByID(ctx context.Context, id int64) (*PublishResult, error) {
@@ -164,26 +168,32 @@ func (r *Runner) publishDraftLocked(ctx context.Context, draft *db.Draft) (*Publ
 	draft.Status = db.DraftPosting
 
 	imagePath := strings.TrimSpace(draft.ImagePath)
-	if draft.ImageSource != "manual" || imagePath == "" {
+	// The draft may already carry a usable image. Only regenerate when the source
+	// is not manual or no readable image exists; and if regeneration fails (e.g.
+	// ChatGPT OOM-killed under launchd), fall back to the existing image instead of
+	// failing the whole post. A scheduled post should survive a one-off ChatGPT outage.
+	if draft.ImageSource != "manual" || !readableImage(imagePath) {
 		imageDir := filepath.Join(r.Cfg.GeneratedDir, "publish", fmt.Sprintf("draft-%d-%s", draft.ID, time.Now().Format("20060102-150405")))
 		prompt := "أنشئ صورة واحدة مناسبة تماماً لهذا المنشور الجاهز للنشر على فيسبوك. لا تغيّر النص، فقط أعطني الصورة.\n\nنص المنشور:\n" + draft.Text
-		gres, err := r.GPT.Ask(ctx, prompt, imageDir)
-		if err != nil {
-			_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
-			return nil, err
+		if gres, err := r.GPT.Ask(ctx, prompt, imageDir); err != nil {
+			if readableImage(imagePath) {
+				fmt.Fprintf(os.Stderr, "image regeneration for draft %d failed, reusing existing image: %v\n", draft.ID, err)
+			} else {
+				msg := "image generation failed: " + err.Error()
+				_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, msg)
+				return nil, fmt.Errorf("%s", msg)
+			}
+		} else if fresh := gres.Answer.FirstImagePath(); fresh != "" {
+			imagePath = fresh
+			_ = r.DB.UpdateDraftImage(ctx, draft.ID, imagePath, "chatgpt")
+			draft.ImagePath = imagePath
+			draft.ImageSource = "chatgpt"
 		}
-		if err := gres.Answer.ValidateHasTextAndImage(); err != nil {
-			// tolerate text+image validation if image exists; Ask returns images
-		}
-		imagePath = gres.Answer.FirstImagePath()
-		if imagePath == "" {
-			err := fmt.Errorf("chatgpt returned no image for draft %d", draft.ID)
-			_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, err.Error())
-			return nil, err
-		}
-		_ = r.DB.UpdateDraftImage(ctx, draft.ID, imagePath, "chatgpt")
-		draft.ImagePath = imagePath
-		draft.ImageSource = "chatgpt"
+	}
+	if !readableImage(imagePath) {
+		msg := fmt.Sprintf("no usable image for draft %d and regeneration failed", draft.ID)
+		_ = r.DB.SetDraftStatus(ctx, draft.ID, db.DraftFailed, msg)
+		return nil, fmt.Errorf("%s", msg)
 	}
 
 	if logoPath := r.Cfg.LogoPath; logoPath != "" {
@@ -269,6 +279,15 @@ func (r *Runner) generateReplacementDraft(ctx context.Context, posted *db.Draft)
 	active, _ := r.DB.ListSpecialPrompts(ctx, true)
 	_ = r.DB.AdvanceCycle(ctx, 1, len(active))
 	return created, nil
+}
+
+// readableImage reports whether path is an existing, non-empty regular file.
+func readableImage(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir() && st.Size() > 0
 }
 
 func (r *Runner) notifyWeChatDraft(ctx context.Context, draft *db.Draft) error {

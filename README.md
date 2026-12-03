@@ -63,4 +63,5 @@ Logs: `data/logs/launchd.out.log`, `data/logs/launchd.err.log`.
 - Page token is stored in macOS Keychain service `facebook-auto`.
 - `data/`, DB, generated images, logs are gitignored.
 - ChatGPT must be logged in in `chatGpt_auto` profile; if ChatGPT asks for verification, run chatGpt_auto headed and retry failed slot.
+- **Facebook only reachable via a proxy** (e.g. a network where Facebook is blocked but a SOCKS proxy like macOS Proxifier can still reach it): a direct Graph API call fails with `dial tcp ...: i/o timeout`. Route the tool through a SOCKS5 proxy by env var — `FA_SOCKS_PROXY=127.0.0.1:46875` (also honors `ALL_PROXY` / `HTTPS_PROXY` with a `socks5://` URL). For the launchd job, add `FA_SOCKS_PROXY` to the plist's `EnvironmentVariables`.
 - Rotate any tokens shared in chat/logs.

@@ -4,8 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"os"
 	"os/exec"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"time"
 
 	"facebook-auto/internal/gui"
@@ -30,9 +33,12 @@ func cmdGUI(args []string) error {
 	if !*noOpen {
 		openBrowser(srv.Addr)
 	}
-	// block until interrupted
-	select {}
-	_ = noOpen
+
+	// block until interrupted, then shut down cleanly.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	return srv.Close(ctx)

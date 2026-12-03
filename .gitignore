@@ -21,6 +21,10 @@ token.txt
 *.log
 *.test
 
+# macOS .app bundles (produced by `make bundle` / `make gui`)
+*.app/
+*.app
+
 # Editors
 .idea/
 .vscode/

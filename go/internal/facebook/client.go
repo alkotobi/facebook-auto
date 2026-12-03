@@ -29,6 +29,11 @@ type Client struct {
 	// where Facebook is only reachable via a proxy (e.g. macOS Proxifier) work
 	// without code changes.
 	ProxyURL string
+	// Retries and Backoff override the retry policy for the Graph API calls.
+	// Zero values fall back to FA_POST_RETRY (default 3) / FA_POST_BACKOFF
+	// (default 2s) env vars. Only transport-level failures are retried.
+	Retries int
+	Backoff time.Duration
 }
 
 type PostResult struct {
@@ -78,6 +83,66 @@ func (c *Client) proxyAddr() string {
 		}
 	}
 	return ""
+}
+
+// postAttempts is the number of attempts per Graph API call, honoring the
+// Retries field or FA_POST_RETRY (default 3, clamped to [1,8]).
+func (c *Client) postAttempts() int {
+	if c.Retries > 0 {
+		return c.Retries
+	}
+	if v := os.Getenv("FA_POST_RETRY"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			clamped := n
+			if clamped > 8 {
+				clamped = 8
+			}
+			return clamped
+		}
+	}
+	return 3
+}
+
+// postBackoff is the base delay between attempts, honoring the Backoff field or
+// FA_POST_BACKOFF (default 2s). Delay grows exponentially with the attempt.
+func (c *Client) postBackoff() time.Duration {
+	if c.Backoff > 0 {
+		return c.Backoff
+	}
+	if v := os.Getenv("FA_POST_BACKOFF"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return 2 * time.Second
+}
+
+// doWithRetry performs req, retrying ONLY on transport-level failures (dial i/o
+// timeout, connection reset, no response) with exponential backoff. A request
+// that reaches Facebook and gets an HTTP error status is NOT retried, because
+// retrying a POST could create a duplicate post. The returned error on final
+// failure reports how many attempts were made.
+func (c *Client) doWithRetry(req *http.Request) (*http.Response, error) {
+	attempts := c.postAttempts()
+	backoff := c.postBackoff()
+	ctx := req.Context()
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			wait := backoff << uint(attempt-2) // exp: backoff, 2x, 4x, ...
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(wait):
+			}
+		}
+		resp, err := c.httpClient().Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("after %d attempt(s): %w", attempts, lastErr)
 }
 
 // normalizeProxy strips a scheme prefix (socks5://, socks4://, http(s)://)
@@ -170,7 +235,11 @@ func (c *Client) CreatePhotoPost(ctx context.Context, imagePath, caption string)
 	req.Header.Set("Authorization", "Bearer "+c.AccessToken)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 
-	resp, err := c.httpClient().Do(req)
+	// Give the request a fresh body reader per attempt so retry after a
+	// transport failure re-sends the same payload instead of an exhausted one.
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(body.Bytes())), nil }
+
+	resp, err := c.doWithRetry(req)
 	if err != nil {
 		return nil, err
 	}
@@ -209,7 +278,7 @@ func (c *Client) VerifyPost(ctx context.Context, postID string) (*PostResult, er
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.AccessToken)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.doWithRetry(req)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +301,7 @@ func (c *Client) Me(ctx context.Context) (map[string]any, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+c.AccessToken)
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.doWithRetry(req)
 	if err != nil {
 		return nil, err
 	}

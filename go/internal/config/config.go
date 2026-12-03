@@ -113,3 +113,27 @@ func EnvDuration(key string, def time.Duration) time.Duration {
 	}
 	return def
 }
+
+func EnvBool(key string, def bool) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	switch v {
+	case "0", "false", "False", "FALSE", "no", "off", "OFF":
+		return false
+	}
+	return true
+}
+
+func EnvInt(key string, def int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}

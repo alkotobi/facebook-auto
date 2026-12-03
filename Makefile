@@ -14,7 +14,7 @@ test:
 	cd go && $(GO) test ./...
 gui: nv-lib
 	@mkdir -p $(BIN_DIR)
-	cd go && CGO_LDFLAGS="$(CGO_LDFLAGS)" $(GO) build -o ../$(DESKTOP) ./cmd/desktop
+	cd go && CGO_LDFLAGS="$(CGO_LDFLAGS)" $(GO) build -tags desktop -o ../$(DESKTOP) ./cmd/desktop
 nv-lib:
 	cmake -S $(NV_DIR) -B $(NV_BUILD) -DNV_BUILD_SHARED=ON -DNV_BUILD_TESTS=OFF -DNV_ENFORCE_FILE_LIMITS=OFF -DCMAKE_BUILD_TYPE=Release
 	cmake --build $(NV_BUILD) --target nativeview_shared -j8

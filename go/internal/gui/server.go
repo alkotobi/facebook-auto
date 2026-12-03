@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"facebook-auto/internal/app"
+	"facebook-auto/internal/chatgpt"
 	"facebook-auto/internal/config"
 	"facebook-auto/internal/db"
+	"facebook-auto/internal/logx"
 )
 
 //go:embed static/*
@@ -43,6 +45,9 @@ func New(cfg config.Config, store *db.Store) *Server {
 	mux.HandleFunc("/api/schedule", s.handleSchedule)
 	mux.HandleFunc("/api/stats", s.handleStats)
 	mux.HandleFunc("/api/alerts", s.handleAlerts)
+	mux.HandleFunc("/api/logs", s.handleLogs)
+	mux.HandleFunc("/api/logs/stream", s.handleLogStream)
+	mux.HandleFunc("/api/chatgpt/kill", s.handleKillChatGPT)
 	mux.HandleFunc("/api/open-external", s.handleOpenExternal)
 	sub, _ := fs.Sub(staticFS, "static")
 	mux.Handle("/", http.FileServer(http.FS(sub)))
@@ -541,6 +546,61 @@ func (s *Server) handleVariationAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true, "image_scenes": vals})
 	default:
 		w.WriteHeader(404)
+	}
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"lines": logx.Snapshot()})
+}
+
+func (s *Server) handleKillChatGPT(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	killed := chatgpt.KillActive()
+	if killed {
+		logx.Vf("chatgpt: killed by user request")
+	} else {
+		logx.Vf("chatgpt: kill requested but nothing is running")
+	}
+	writeJSON(w, map[string]any{"killed": killed})
+}
+
+func (s *Server) handleLogStream(w http.ResponseWriter, r *http.Request) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, 500, fmt.Errorf("streaming not supported"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	for _, line := range logx.Snapshot() {
+		fmt.Fprintf(w, "data: %s\n\n", line)
+	}
+	fl.Flush()
+
+	ch, unsub := logx.Subscribe()
+	defer unsub()
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case line, open := <-ch:
+			if !open {
+				return
+			}
+			fmt.Fprintf(w, "data: %s\n\n", line)
+			fl.Flush()
+		case <-ticker.C:
+			fmt.Fprint(w, ": ping\n\n")
+			fl.Flush()
+		}
 	}
 }
 

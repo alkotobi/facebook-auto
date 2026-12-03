@@ -30,6 +30,30 @@ func TestDraftLifecycle(t *testing.T) {
 	}
 }
 
+func TestClaimDraftForPostingOnlyOnce(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	d, err := s.CreateDraft(ctx, Draft{Status: DraftApproved, Text: "post me"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok, err := s.ClaimDraftForPosting(ctx, d.ID)
+	if err != nil || !ok {
+		t.Fatalf("first claim ok=%v err=%v", ok, err)
+	}
+	ok, err = s.ClaimDraftForPosting(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok {
+		t.Fatal("second claim must fail")
+	}
+	got, _ := s.GetDraft(ctx, d.ID)
+	if got.Status != DraftPosting {
+		t.Fatalf("status=%s", got.Status)
+	}
+}
+
 func TestDeleteDraft(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

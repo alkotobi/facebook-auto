@@ -14,9 +14,19 @@ func TestBuildAvoidBlock(t *testing.T) {
 		{ID: 3, Status: db.DraftPending, PromptKey: "myth_correction", PromptName: "Myth correction", Text: "كاين فكرة ما زالت منتشرة عند بزاف من الجزائريين: السيارة الصينية ما تصلحش تعيش."},
 	}
 	block := BuildAvoidBlock(drafts, 20)
-	if !strings.Contains(block, "سياق تجنب التكرار") { t.Fatalf("missing header: %s", block) }
-	if !strings.Contains(block, "focused_comparison") { t.Fatalf("missing prompt key: %s", block) }
-	if !strings.Contains(block, "Geely") || !strings.Contains(block, "Coolray") { t.Fatalf("missing entities: %s", block) }
-	if strings.Count(block, "كاين فكرة ما زالت منتشرة") != 1 { t.Fatalf("dedupe failed: %s", block) }
-	if strings.Contains(block, "اليوم نقارن بين Geely Coolray 1.5 Turbo و MG ZS 1.5 بنزين.\n\nالخلاصة") { t.Fatal("should not include full text") }
+	if !strings.Contains(block, "سياق تجنب التكرار") {
+		t.Fatalf("missing header: %s", block)
+	}
+	if !strings.Contains(block, "focused_comparison") {
+		t.Fatalf("missing prompt key: %s", block)
+	}
+	if !strings.Contains(block, "Geely") || !strings.Contains(block, "Coolray") {
+		t.Fatalf("missing entities: %s", block)
+	}
+	if strings.Count(block, "كاين فكرة ما زالت منتشرة") != 1 {
+		t.Fatalf("dedupe failed: %s", block)
+	}
+	if strings.Contains(block, "اليوم نقارن بين Geely Coolray 1.5 Turbo و MG ZS 1.5 بنزين.\n\nالخلاصة") {
+		t.Fatal("should not include full text")
+	}
 }

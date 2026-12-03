@@ -147,6 +147,21 @@ func (s *Store) MarkDraftPosted(ctx context.Context, id int64, fbPostID, permali
 	return err
 }
 
+// ClaimDraftForPosting atomically moves an approved draft into the posting
+// state. Only one caller can win, which prevents double posting when the UI
+// button is clicked repeatedly or a scheduled and a manual publish race.
+func (s *Store) ClaimDraftForPosting(ctx context.Context, id int64) (bool, error) {
+	res, err := s.DB.ExecContext(ctx, `UPDATE post_drafts SET status=?, error='', updated_at=? WHERE id=? AND status=?`, DraftPosting, nowISO(), id, DraftApproved)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
+}
+
 func (s *Store) DeleteDraft(ctx context.Context, id int64) error {
 	_, err := s.DB.ExecContext(ctx, `DELETE FROM post_drafts WHERE id=?`, id)
 	return err

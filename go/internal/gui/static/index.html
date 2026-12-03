@@ -13,7 +13,10 @@
         <p class="eyebrow">Group Merhab</p>
         <h1>Facebook Auto</h1>
       </div>
-      <div id="status" class="status-pill">Loading…</div>
+      <div class="header-actions">
+        <div id="status" class="status-pill">Loading…</div>
+        <button id="killChatGPT" class="danger" title="Stop the ChatGPT task that is currently running">Kill ChatGPT</button>
+      </div>
     </header>
     <nav>
       <button data-tab="drafts" class="active">Drafts</button>
@@ -62,6 +65,10 @@
       </div>
     </section>
   </main>
+  <details id="logPanel" class="log-panel">
+    <summary><span id="logState" class="log-state">Process log</span> <span class="log-hint">(live progress; expands automatically while working)</span></summary>
+    <pre id="logOut"></pre>
+  </details>
   </div>
   <script src="/app.js"></script>
 </body>

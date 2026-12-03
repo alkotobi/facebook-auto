@@ -14,6 +14,7 @@ import (
 	"facebook-auto/internal/extract"
 	"facebook-auto/internal/facebook"
 	"facebook-auto/internal/keychain"
+	"facebook-auto/internal/logx"
 )
 
 type CollectOptions struct {
@@ -66,6 +67,7 @@ func (r *Runner) Collect(ctx context.Context, opts CollectOptions) (*CollectResu
 	if source == "" {
 		source = "published_posts"
 	}
+	logx.Vf("collect: fetching up to %d post(s) via %s", opts.Limit, source)
 	var (
 		posts   []facebook.FeedPost
 		dbPosts []db.PagePost
@@ -101,10 +103,11 @@ func (r *Runner) Collect(ctx context.Context, opts CollectOptions) (*CollectResu
 			dbPosts = append(dbPosts, toDBPagePost(pageID, p))
 		}
 	}
+	logx.Vf("collect: fetched %d post(s) for page %s", len(dbPosts), pageID)
 	res := &CollectResult{PageID: pageID, Source: source, Fetched: len(dbPosts), DryRun: opts.DryRun}
 	var gpt *chatgpt.Client
 	if opts.Extract {
-		gpt = &chatgpt.Client{Bin: r.Cfg.ChatGPTBin, Profile: r.Cfg.ChatGPTProfile, Timeout: 3 * time.Minute}
+		gpt = NewChatGPTClient(r.Cfg)
 	}
 	for i, rec := range dbPosts {
 		item := CollectItem{FBPostID: rec.FBPostID, CreatedTime: rec.CreatedTime, Permalink: rec.PermalinkURL, Message: truncate(rec.Message, 280)}
@@ -136,6 +139,7 @@ func (r *Runner) Collect(ctx context.Context, opts CollectOptions) (*CollectResu
 			if !opts.Reextract && existing != nil && existing.LastExtracted != "" {
 				item.Action = action + "_extract_skipped"
 			} else {
+				logx.Vf("collect: extracting insights for post %s (%d/%d)", rec.FBPostID, i+1, len(dbPosts))
 				ins, err := extract.Post(ctx, gpt, r.Cfg.GeneratedDir+"/collect-extract", rec)
 				if err != nil {
 					res.Errors = append(res.Errors, fmt.Sprintf("extract %s: %v", rec.FBPostID, err))

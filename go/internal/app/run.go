@@ -14,6 +14,7 @@ import (
 	"facebook-auto/internal/db"
 	"facebook-auto/internal/facebook"
 	"facebook-auto/internal/keychain"
+	"facebook-auto/internal/logx"
 	"facebook-auto/internal/wechat"
 )
 
@@ -40,8 +41,24 @@ type RunResult struct {
 	DryRun bool             `json:"dry_run"`
 }
 
+// NewChatGPTClient builds a ChatGPT client from environment-driven settings so
+// the visible browser and wait times can be tuned without code changes:
+//
+//	FACEBOOK_AUTO_CHATGPT_TIMEOUT  (default 2m)   max wait per attempt
+//	FACEBOOK_AUTO_CHATGPT_RETRY     (default 0)    retries on timeout
+//	FACEBOOK_AUTO_CHATGPT_HEADLESS  (default false) show the Chrome window
+func NewChatGPTClient(cfg config.Config) *chatgpt.Client {
+	return &chatgpt.Client{
+		Bin:      cfg.ChatGPTBin,
+		Profile:  cfg.ChatGPTProfile,
+		Timeout:  config.EnvDuration("FACEBOOK_AUTO_CHATGPT_TIMEOUT", 2*time.Minute),
+		Retry:    config.EnvInt("FACEBOOK_AUTO_CHATGPT_RETRY", 0),
+		Headless: config.EnvBool("FACEBOOK_AUTO_CHATGPT_HEADLESS", false),
+	}
+}
+
 func NewRunner(cfg config.Config, store *db.Store) (*Runner, error) {
-	gpt := &chatgpt.Client{Bin: cfg.ChatGPTBin, Profile: cfg.ChatGPTProfile, Timeout: 3 * time.Minute}
+	gpt := NewChatGPTClient(cfg)
 	var wc *wechat.Client
 	if cfg.WeChatEnabled {
 		wc = &wechat.Client{Bin: cfg.WeChatBin, Timeout: 2 * time.Minute}
@@ -76,11 +93,13 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) ([]RunResult, error) 
 	if opts.RunDate == "" {
 		opts.RunDate = db.TodayLocal()
 	}
+	logx.Vf("run: waiting for lock %s", r.Cfg.LockPath)
 	lock, err := AcquireLock(r.Cfg.LockPath)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Release()
+	logx.Vf("run: lock acquired")
 
 	prompts, _, err := r.DB.SelectNextActive(ctx, opts.Count)
 	if err != nil {
@@ -101,14 +120,21 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) ([]RunResult, error) 
 			return nil, err
 		}
 	}
+	mode := "dry-run"
+	if opts.Post {
+		mode = "post"
+	}
+	logx.Vf("run: starting %d prompt(s) on %s from slot %d (%s)", len(prompts), opts.RunDate, slot, mode)
 
 	results := make([]RunResult, 0, len(prompts))
 	for i, p := range prompts {
 		if i > 0 && opts.Delay > 0 {
+			logx.Vf("run: waiting %s before next prompt", opts.Delay)
 			time.Sleep(opts.Delay)
 		}
 		res, err := r.runOne(ctx, opts, p, main, slot+i)
 		if err != nil {
+			logx.Vf("run: slot %d FAILED: %v", slot+i, err)
 			return results, err
 		}
 		results = append(results, *res)
@@ -144,9 +170,11 @@ func (r *Runner) runOne(ctx context.Context, opts RunOptions, p db.SpecialPrompt
 		return nil, err
 	}
 	if existing != nil && existing.Status == db.RunPosted {
+		logx.Vf("run: slot %d already posted (run %d), skipping", slot, existing.ID)
 		return &RunResult{Run: *existing, Prompt: p, Posted: true, DryRun: !opts.Post}, nil
 	}
 
+	logx.Vf("run: slot %d using prompt %q (id %d)", slot, p.Name, p.ID)
 	composed := strings.TrimSpace(main) + "\n\n" + strings.TrimSpace(p.PromptText)
 	logoPath := r.Cfg.LogoPath
 	if logoPath != "" {
@@ -172,6 +200,7 @@ func (r *Runner) runOne(ctx context.Context, opts RunOptions, p db.SpecialPrompt
 	}
 
 	imageDir := filepath.Join(r.Cfg.GeneratedDir, fmt.Sprintf("%s-slot%d-run%d", opts.RunDate, slot, run.ID))
+	logx.Vf("run: run %d generating text+image", run.ID)
 	gres, gerr := r.GPT.Ask(ctx, composed, imageDir)
 	rawPath := filepath.Join(imageDir, "response.json")
 	if gres != nil && len(gres.RawJSON) > 0 {
@@ -194,11 +223,13 @@ func (r *Runner) runOne(ctx context.Context, opts RunOptions, p db.SpecialPrompt
 		return &RunResult{Run: *run, Prompt: p, DryRun: !opts.Post}, err
 	}
 	imagePath := gres.Answer.FirstImagePath()
+	logx.Vf("run: run %d generated image %s", run.ID, imagePath)
 	if logoPath != "" {
+		logx.Vf("run: run %d overlaying logo", run.ID)
 		if branded, err := OverlayLogo(imagePath, logoPath); err == nil {
 			imagePath = branded
 		} else {
-			fmt.Fprintf(os.Stderr, "logo overlay failed for run %d: %v\n", run.ID, err)
+			logx.Vf("run: logo overlay failed for run %d: %v", run.ID, err)
 		}
 	}
 	if err := r.DB.UpdateRunGenerated(ctx, run.ID, gres.Answer.Text, imagePath, rawPath); err != nil {
@@ -210,8 +241,10 @@ func (r *Runner) runOne(ctx context.Context, opts RunOptions, p db.SpecialPrompt
 	run.RawResponsePath = rawPath
 
 	if !opts.Post {
+		logx.Vf("run: run %d generated (dry-run, not posting)", run.ID)
 		return &RunResult{Run: *run, Prompt: p, DryRun: true}, nil
 	}
+	logx.Vf("run: run %d posting to Facebook", run.ID)
 	if err := r.attachFB(); err != nil {
 		_ = r.DB.UpdateRunFailed(ctx, run.ID, err)
 		run.Status = db.RunFailed
@@ -231,9 +264,12 @@ func (r *Runner) runOne(ctx context.Context, opts RunOptions, p db.SpecialPrompt
 	run.Status = db.RunPosted
 	run.FBPostID = fbRes.PostID
 	run.FBPermalink = fbRes.Permalink
+	logx.Vf("run: run %d posted to Facebook: %s", run.ID, fbRes.Permalink)
 	if err := r.notifyWeChat(ctx, run); err != nil {
-		fmt.Fprintf(os.Stderr, "wechat notify failed for run %d: %v\n", run.ID, err)
+		logx.Vf("run: wechat notify failed for run %d: %v", run.ID, err)
 		run.Error = fmt.Sprintf("wechat notify failed: %v", err)
+	} else if r.WC != nil && r.Cfg.WeChatEnabled {
+		logx.Vf("run: run %d sent WeChat notification", run.ID)
 	}
 	return &RunResult{Run: *run, Prompt: p, Posted: true}, nil
 }

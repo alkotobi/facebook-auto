@@ -42,11 +42,17 @@ async function loadDrafts(){
   if(!rows || !rows.length){ el.innerHTML=`<div class="panel"><p class="meta">No ${draftView} drafts.</p></div>`; return; }
   for(const d of rows){
     const posted = d.status==='posted';
-    const div=document.createElement('div'); div.className='card'+(d.status==='approved'?' approved':'')+(posted?' posted':'');
+    const isPosting = d.status==='posting';
+    const locked = posted || isPosting;
+    const div=document.createElement('div'); div.className='card'+(d.status==='approved'?' approved':'')+(posted?' posted':'')+(isPosting?' posting':'');
     const canPost = d.status === 'approved';
-    const actions = posted ? `
-        <button id="del-${d.id}" onclick="deleteDraft(${d.id})" class="danger">Delete</button>
-      ` : `
+    let actions;
+    if(posted){
+      actions = `<button id="del-${d.id}" onclick="deleteDraft(${d.id})" class="danger">Delete</button>`;
+    }else if(isPosting){
+      actions = `<button id="post-${d.id}" class="primary" disabled><span class="spinner"></span>Posting…</button>`;
+    }else{
+      actions = `
         <button id="save-${d.id}" onclick="saveDraft(${d.id})">Save</button>
         <button id="approve-${d.id}" onclick="approveDraft(${d.id})">Approve</button>
         ${canPost?`<button id="post-${d.id}" class="primary" onclick="postDraft(${d.id})">Post now</button>`:''}
@@ -54,12 +60,13 @@ async function loadDrafts(){
         <button id="genimg-${d.id}" onclick="genImage(${d.id})">Generate image</button>
         <button id="del-${d.id}" onclick="deleteDraft(${d.id})" class="danger">Delete</button>
       `;
+    }
     div.innerHTML=`<h3>#${d.id} <span class="badge ${esc(d.status)}">${esc(d.status)}</span> ${esc(d.prompt_name||'')}</h3>
       <small>${esc(d.created_at||'')} ${d.fb_permalink?`<a href="${esc(d.fb_permalink)}" data-external="1" onclick="return openExternal(this.href)">facebook</a>`:''}</small>
-      <textarea rows="6" id="text-${d.id}" ${posted?'readonly':''}>${esc(d.text||'')}</textarea>
-      <div class="row"><label>Image <input id="img-${d.id}" value="${esc(d.image_path||'')}" style="width:420px" ${posted?'readonly':''}></label><label>Special time <input id="sch-${d.id}" value="${esc(d.scheduled_at||'')}" placeholder="2026-11-29T13:00:00Z" style="width:220px" ${posted?'readonly':''}></label></div>
+      <textarea rows="6" id="text-${d.id}" ${locked?'readonly':''}>${esc(d.text||'')}</textarea>
+      <div class="row"><label>Image <input id="img-${d.id}" value="${esc(d.image_path||'')}" style="width:420px" ${locked?'readonly':''}></label><label>Special time <input id="sch-${d.id}" value="${esc(d.scheduled_at||'')}" placeholder="2026-11-29T13:00:00Z" style="width:220px" ${locked?'readonly':''}></label></div>
       <div class="actions">${actions}</div>
-      <div class="action-status" id="status-${d.id}"></div>
+      <div class="action-status${isPosting?' posting':''}" id="status-${d.id}">${isPosting?'Posting… please wait, this can take a few minutes.':''}</div>
       <div class="meta">image_source=${esc(d.image_source||'none')} scheduled=${esc(d.scheduled_at||'')} ${d.posted_at?`posted=${esc(d.posted_at)}`:''} ${d.fb_post_id?`fb=${esc(d.fb_post_id)}`:''}</div>
       ${d.generation_meta_json?`<details><summary>Generation meta</summary><pre>${esc(formatMeta(d.generation_meta_json))}</pre></details>`:''}
       ${d.error?`<pre>${esc(d.error)}</pre>`:''}`;
@@ -92,27 +99,76 @@ async function genImage(id){
   catch(e){ setActionStatus(id,'Image generation failed: '+e.message,false); alert('Generate image failed: '+e.message); }
   finally{ await loadStatus().catch(()=>{status.textContent=sold;}); }
 }
+const postLocks=new Set();
+const postTimers=new Map();
+function startPostProgress(id){
+  const card=document.getElementById('status-'+id)?.closest('.card');
+  if(card){ card.classList.add('posting'); card.querySelectorAll('button').forEach(b=>{b.disabled=true;}); }
+  const btn=document.getElementById('post-'+id);
+  if(btn){ btn.disabled=true; btn.innerHTML='<span class="spinner"></span>Posting…'; }
+  const started=Date.now();
+  const tick=()=>{
+    const secs=Math.max(0,Math.round((Date.now()-started)/1000));
+    const msg=`Posting draft #${id}… ${secs}s elapsed. Generating the image can take a few minutes.`;
+    const st=document.getElementById('status-'+id);
+    if(st){ st.className='action-status posting'; st.textContent=msg; }
+    const global=document.getElementById('status');
+    if(global) global.textContent=`Posting draft #${id}… ${secs}s`;
+  };
+  tick();
+  postTimers.set(id,setInterval(tick,1000));
+}
+function stopPostProgress(id){
+  const t=postTimers.get(id);
+  if(t){ clearInterval(t); postTimers.delete(id); }
+}
+function confirmAction(message,confirmLabel='Confirm'){
+  return new Promise(resolve=>{
+    const wrap=document.createElement('div');
+    wrap.className='modal-backdrop';
+    wrap.innerHTML=`<div class="modal" role="dialog" aria-modal="true">
+      <p class="modal-message">${esc(message)}</p>
+      <div class="actions"><button class="primary" id="modal-confirm">${esc(confirmLabel)}</button><button id="modal-cancel">Cancel</button></div>
+    </div>`;
+    document.body.appendChild(wrap);
+    const done=v=>{ wrap.remove(); document.removeEventListener('keydown',onKey); resolve(v); };
+    const onKey=e=>{ if(e.key==='Escape') done(false); };
+    wrap.querySelector('#modal-confirm').onclick=()=>done(true);
+    wrap.querySelector('#modal-cancel').onclick=()=>done(false);
+    wrap.addEventListener('click',e=>{ if(e.target===wrap) done(false); });
+    document.addEventListener('keydown',onKey);
+    wrap.querySelector('#modal-confirm').focus();
+  });
+}
 async function postDraft(id){
-  if(!window.confirm(`Post draft #${id} to Facebook now?`)) return;
-  const status=document.getElementById('status'); const sold=status.textContent;
-  const btn=document.getElementById('post-'+id); const old=btn?.textContent;
-  if(btn){btn.disabled=true; btn.textContent='Posting…';}
-  status.textContent=`Posting draft #${id}…`;
+  if(postLocks.has(id)) return;
+  if(!await confirmAction(`Post draft #${id} to Facebook now?`,'Post now')) return;
+  if(postLocks.has(id)) return;
+  postLocks.add(id);
+  const status=document.getElementById('status'); const sold=status?.textContent||'';
+  startPostProgress(id);
   try{
     const res=await api('/api/drafts/'+id+'/post',{method:'POST'});
-    status.textContent=`Draft #${id} posted.`;
-    setActionStatus(id,'Posted to Facebook.');
+    stopPostProgress(id);
+    if(status) status.textContent=`Draft #${id} posted.`;
     await loadStatus();
     setDraftView('posted');
     await loadDrafts();
-    if(res && res.replacement_draft){ setActionStatus(id,`Posted. Replacement draft #${res.replacement_draft.id} created.`); }
+    if(res && res.replacement_draft){
+      setActionStatus(id,`Posted. Replacement draft #${res.replacement_draft.id} created.`);
+    }else{
+      setActionStatus(id,'Posted to Facebook.');
+    }
   }catch(e){
-    status.textContent=sold;
+    stopPostProgress(id);
+    if(status) status.textContent=sold;
+    try{ await loadDrafts(); }catch(_){ }
+    await loadStatus().catch(()=>{});
     setActionStatus(id,'Post failed: '+e.message,false);
     alert('Post failed: '+e.message);
-    await loadDrafts(); await loadStatus();
   }finally{
-    if(btn && document.body.contains(btn)){btn.disabled=false; btn.textContent=old;}
+    stopPostProgress(id);
+    postLocks.delete(id);
   }
 }
 async function deleteDraft(id){
@@ -234,5 +290,36 @@ document.addEventListener('click',(e)=>{
   e.preventDefault();
   void openExternal(a.href);
 });
+let lastLogTail='';
+async function pollLogs(){
+  try{
+    const d=await api('/api/logs');
+    const lines=(d && d.lines)||[];
+    const el=document.getElementById('logOut');
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    el.textContent=lines.join('\n');
+    if(atBottom) el.scrollTop=el.scrollHeight;
+    const tail=lines.length?lines[lines.length-1]:'';
+    const busy=/still running|: starting|generating|waiting for lock|posting to Facebook|checking due drafts|overlaying logo/.test(tail);
+    const state=document.getElementById('logState');
+    state.textContent=busy?'Working…':'Process log';
+    state.className='log-state'+(busy?' busy':'');
+    const panel=document.getElementById('logPanel');
+    if(busy && tail!==lastLogTail && !panel.open) panel.open=true;
+    lastLogTail=tail;
+  }catch(_){}
+}
+document.getElementById('killChatGPT').onclick=async(e)=>{
+  const btn=e.target, old=btn.textContent;
+  if(btn.disabled) return;
+  btn.disabled=true; btn.textContent='Killing…';
+  try{
+    const r=await api('/api/chatgpt/kill',{method:'POST'});
+    const status=document.getElementById('status');
+    if(status) status.textContent=r&&r.killed?'Killed the running ChatGPT task.':'No ChatGPT task was running.';
+  }catch(err){ alert('Kill failed: '+err.message); }
+  finally{ setTimeout(()=>{btn.disabled=false; btn.textContent=old;},1200); }
+};
 setDraftView('unposted');
 loadStatus(); loadDrafts();
+pollLogs(); setInterval(pollLogs, 1500);

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"facebook-auto/internal/db"
+	"facebook-auto/internal/logx"
 )
 
 type CollectOptions struct {
@@ -79,12 +80,14 @@ func (s *Session) CollectPagePosts(ctx context.Context, opts CollectOptions) ([]
 	seen := map[string]bool{}
 	var out []db.PagePost
 	stableRounds := 0
+	logx.Vf("dom: page ready, collecting up to %d post(s) (max %d scrolls)", limit, maxScrolls)
 	for i := 0; i < maxScrolls && len(out) < limit; i++ {
 		select {
 		case <-ctx.Done():
 			return out, ctx.Err()
 		default:
 		}
+		logx.Vf("dom: scroll %d/%d, %d post(s) collected so far", i+1, maxScrolls, len(out))
 		rawPosts, err := s.extractVisiblePosts()
 		if err != nil {
 			return nil, err

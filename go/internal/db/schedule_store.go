@@ -89,21 +89,36 @@ func parseHHMM(s string) (int, int, error) {
 
 func (s *Store) CurrentGlobalSlot(ctx context.Context, nowUTC time.Time) (*ScheduleSlot, bool, error) {
 	slots, err := s.ListScheduleSlots(ctx, true)
-	if err != nil || len(slots) == 0 { return nil, false, err }
-	type cand struct { slot ScheduleSlot; dueUTC time.Time }
+	if err != nil || len(slots) == 0 {
+		return nil, false, err
+	}
+	type cand struct {
+		slot   ScheduleSlot
+		dueUTC time.Time
+	}
 	var candidates []cand
 	for _, sl := range slots {
-		if sl.Kind != "global" { continue }
+		if sl.Kind != "global" {
+			continue
+		}
 		loc, err := time.LoadLocation(strings.TrimSpace(sl.TZ))
-		if err != nil { loc = time.UTC }
+		if err != nil {
+			loc = time.UTC
+		}
 		h, m, err := parseHHMM(sl.LocalTime)
-		if err != nil { continue }
+		if err != nil {
+			continue
+		}
 		localNow := nowUTC.In(loc)
 		dueLocal := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), h, m, 0, 0, loc)
 		dueUTC := dueLocal.UTC()
-		if !nowUTC.Before(dueUTC) { candidates = append(candidates, cand{slot: sl, dueUTC: dueUTC}) }
+		if !nowUTC.Before(dueUTC) {
+			candidates = append(candidates, cand{slot: sl, dueUTC: dueUTC})
+		}
 	}
-	if len(candidates) == 0 { return nil, false, nil }
+	if len(candidates) == 0 {
+		return nil, false, nil
+	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].dueUTC.After(candidates[j].dueUTC) })
 	c := candidates[0]
 	// 20-minute posting window to allow schedule jitter, but prevent 15-min tick reposts.
@@ -111,17 +126,25 @@ func (s *Store) CurrentGlobalSlot(ctx context.Context, nowUTC time.Time) (*Sched
 }
 
 func (s *Store) HasPostedDraftInSlotWindow(ctx context.Context, slot *ScheduleSlot, nowUTC time.Time) (bool, error) {
-	if slot == nil { return false, nil }
+	if slot == nil {
+		return false, nil
+	}
 	loc, err := time.LoadLocation(strings.TrimSpace(slot.TZ))
-	if err != nil { loc = time.UTC }
+	if err != nil {
+		loc = time.UTC
+	}
 	h, m, err := parseHHMM(slot.LocalTime)
-	if err != nil { return false, err }
+	if err != nil {
+		return false, err
+	}
 	localNow := nowUTC.In(loc)
 	dueLocal := time.Date(localNow.Year(), localNow.Month(), localNow.Day(), h, m, 0, 0, loc)
 	start := dueLocal.UTC().Format(time.RFC3339Nano)
-	end := dueLocal.Add(24*time.Hour).UTC().Format(time.RFC3339Nano)
+	end := dueLocal.Add(24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	var n int
 	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM post_drafts WHERE status='posted' AND posted_at >= ? AND posted_at < ?`, start, end).Scan(&n)
-	if err != nil { return false, err }
+	if err != nil {
+		return false, err
+	}
 	return n > 0, nil
 }

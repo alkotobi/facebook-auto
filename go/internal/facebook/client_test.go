@@ -122,3 +122,19 @@ func TestDoNotRetryOnHTTPError(t *testing.T) {
 		t.Fatalf("HTTP error must not be retried; got %d calls", tr.calls)
 	}
 }
+
+// A dead proxy must not break a request that's reachable directly: the dialer
+// must fall back to a direct connection.
+func TestSocksFallsBackToDirect(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+
+	dialer := socks5OrDirect("127.0.0.1:1") // port 1 is closed -> proxy dial fails
+	conn, err := dialer(context.Background(), "tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("expected fallback to direct to succeed, got: %v", err)
+	}
+	conn.Close()
+}

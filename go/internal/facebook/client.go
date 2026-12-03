@@ -9,7 +9,6 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -25,9 +24,10 @@ type Client struct {
 	HTTP         *http.Client
 	// ProxyURL optionally routes all requests through a SOCKS5 proxy
 	// (host:port, or a socks5:// URL). When empty, the value is read from the
-	// FA_SOCKS_PROXY/ALL_PROXY/HTTPS_PROXY environment so tools on a network
-	// where Facebook is only reachable via a proxy (e.g. macOS Proxifier) work
-	// without code changes.
+	// FA_SOCKS_PROXY/ALL_PROXY/HTTPS_PROXY environment. A dead/unreachable proxy
+	// transparently falls back to a direct connection, so a stale proxy env var
+	// (e.g. a stopped Clash on 7890) can never block a post that would otherwise
+	// succeed.
 	ProxyURL string
 	// Retries and Backoff override the retry policy for the Graph API calls.
 	// Zero values fall back to FA_POST_RETRY (default 3) / FA_POST_BACKOFF
@@ -62,12 +62,7 @@ func (c *Client) httpClient() *http.Client {
 	if proxy == "" {
 		return client
 	}
-	client.Transport = &http.Transport{
-		Proxy: func(*http.Request) (*url.URL, error) {
-			return &url.URL{Scheme: "socks5", Host: proxy}, nil
-		},
-		DialContext: socks5DialContext(proxy),
-	}
+	client.Transport = &http.Transport{DialContext: socks5OrDirect(proxy)}
 	return client
 }
 
@@ -154,48 +149,60 @@ func normalizeProxy(v string) string {
 	return v
 }
 
-// socksDialContext dials addr through the given SOCKS5 server, letting the proxy
-// resolve the hostname (ATYP=domain) so it works even when local DNS routes to
-// a blocked/black-holed Facebook IP.
-func socks5DialContext(socksHost string) func(ctx context.Context, _, addr string) (net.Conn, error) {
+// socks5OrDirect returns a DialContext that tries the SOCKS5 proxy first and,
+// on any proxy-dial failure, falls back to a direct TCP dial.
+func socks5OrDirect(proxyHost string) func(ctx context.Context, _, addr string) (net.Conn, error) {
+	direct := &net.Dialer{Timeout: 15 * time.Second}
+	proxy := &net.Dialer{Timeout: 8 * time.Second}
 	return func(ctx context.Context, _, addr string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(addr)
-		if err != nil {
-			return nil, err
+		if conn, err := dialSocks5(ctx, proxy, proxyHost, addr); err == nil {
+			return conn, nil
 		}
-		p, err := strconv.Atoi(port)
-		if err != nil {
-			return nil, err
-		}
-		server, err := (&net.Dialer{}).DialContext(ctx, "tcp", socksHost)
-		if err != nil {
-			return nil, err
-		}
-		req := make([]byte, 0, 12+len(host))
-		req = append(req, 0x05, 0x01, 0x00) // version, one method, no-auth
-		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
-			req = append(req, 0x04, 0x00) // ATYP ipv4, no port yet
-			req = append(req, ip.To4()...)
-		} else {
-			req = append(req, 0x03, byte(len(host))) // ATYP domain name
-			req = append(req, host...)
-		}
-		req = append(req, byte(p>>8), byte(p)) // destination port, big-endian
-		if _, err := server.Write(req); err != nil {
-			server.Close()
-			return nil, err
-		}
-		var reply [10]byte
-		if _, err := io.ReadFull(server, reply[:]); err != nil {
-			server.Close()
-			return nil, err
-		}
-		if reply[1] != 0 {
-			server.Close()
-			return nil, fmt.Errorf("socks5 proxy %s refused connect (rep=0x%02x)", socksHost, reply[1])
-		}
-		return server, nil
+		return direct.DialContext(ctx, "tcp", addr)
 	}
+}
+
+// dialSocks5 dials addr through the SOCKS5 server socksHost, letting the proxy
+// resolve the hostname (ATYP domain) so it works even when local DNS routes to a
+// black-holed Facebook IP. It is a single attempt and returns an error on any
+// failure so callers can fall back.
+func dialSocks5(ctx context.Context, d *net.Dialer, socksHost, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil {
+		return nil, err
+	}
+	server, err := d.DialContext(ctx, "tcp", socksHost)
+	if err != nil {
+		return nil, err
+	}
+	req := make([]byte, 0, 12+len(host))
+	req = append(req, 0x05, 0x01, 0x00) // version, one method, no-auth
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		req = append(req, 0x04, 0x00) // ATYP ipv4
+		req = append(req, ip.To4()...)
+	} else {
+		req = append(req, 0x03, byte(len(host))) // ATYP domain name
+		req = append(req, host...)
+	}
+	req = append(req, byte(p>>8), byte(p)) // destination port, big-endian
+	if _, err := server.Write(req); err != nil {
+		server.Close()
+		return nil, err
+	}
+	var reply [10]byte
+	if _, err := io.ReadFull(server, reply[:]); err != nil {
+		server.Close()
+		return nil, err
+	}
+	if reply[1] != 0 {
+		server.Close()
+		return nil, fmt.Errorf("socks5 proxy %s refused connect (rep=0x%02x)", socksHost, reply[1])
+	}
+	return server, nil
 }
 
 func (c *Client) CreatePhotoPost(ctx context.Context, imagePath, caption string) (*PostResult, error) {
